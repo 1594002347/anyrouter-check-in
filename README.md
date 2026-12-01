@@ -60,32 +60,42 @@
 
 ### 4. 多账号配置格式
 
+> **AnyRouter 用户请注意**：2026 年 11 月起 AnyRouter 升级到新版 new-api，改用 JWT 认证，**旧的 session cookie 已失效**（会报 401 `invalid access token`），签到接口也改为 `/api/user/checkin`。请改用 `username` + `password` 配置：
+>
+> ```json
+> [{ "name": "我的主账号", "username": "你的用户名或邮箱", "password": "你的密码" }]
+> ```
+>
+> 脚本会先绕过 WAF，再用账号密码登录拿到 access token 后执行签到。密码只保存在 GitHub Secret 或本地 `.env` 中，请勿提交到仓库。
+
 支持单个与多个账号配置，可选 `name` 和 `provider` 字段：
 
 ```json
 [
   {
     "name": "我的主账号",
+    "username": "your_username",
+    "password": "your_password"
+  },
+  {
+    "name": "Cookie 方式账号",
+    "provider": "agentrouter",
     "cookies": {
       "session": "account1_session_value"
     },
     "api_user": "account1_api_user_id"
-  },
-  {
-    "name": "备用账号",
-    "provider": "agentrouter",
-    "cookies": {
-      "session": "account2_session_value"
-    },
-    "api_user": "account2_api_user_id"
   }
 ]
 ```
 
-**字段说明**：
+**字段说明**（认证方式二选一）：
 
-- `cookies` (必需)：用于身份验证的 cookies 数据
-- `api_user` (必需)：用于请求头的 new-api-user 参数
+- 方式一：账号密码登录（AnyRouter 必须使用此方式）
+  - `username`：登录用户名或邮箱
+  - `password`：登录密码
+- 方式二：Cookie 认证（适用于仍使用 session 的旧版 NewAPI / OneAPI 站点）
+  - `cookies`：用于身份验证的 cookies 数据
+  - `api_user`：用于请求头的 new-api-user 参数
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
 
@@ -95,7 +105,7 @@
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
 - `anyrouter` 与 `agentrouter` 配置已内置，无需填写
 
-接下来获取 cookies 与 api_user 的值。
+使用账号密码方式时可跳过下面的步骤；使用 Cookie 方式时，接下来获取 cookies 与 api_user 的值。
 
 通过 F12 工具，切到 Application 面板，拿到 session 的值，最好重新登录下，该值 1 个月有效期，但有可能提前失效，失效后报 401 错误，到时请再重新获取。
 
@@ -132,7 +142,8 @@
 - 请确保每个账号的 cookies 和 API User 都是正确的
 - 可以在 Actions 页面查看详细的运行日志
 - 支持部分账号失败，只要有账号成功签到，整个任务就不会失败
-- 报 401 错误，请重新获取 cookies，理论 1 个月失效，但有 Bug，详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
+- AnyRouter 报 401 `invalid access token`：站点已升级为 JWT 认证，session cookie 不再可用，请改用 `username` + `password` 配置
+- 其它站点报 401 错误，请重新获取 cookies，理论 1 个月失效，但有 Bug，详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
 - 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
 
 ## 配置示例
@@ -235,7 +246,8 @@
 
 - `domain` (必需)：服务商的域名
 - `login_path` (可选)：登录页面路径，默认为 `/login`（仅在 `bypass_method` 为 `"waf_cookies"` 时使用）
-- `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`
+- `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`（新版 new-api 为 `/api/user/checkin`）
+- `login_api_path` (可选)：账号密码登录 API 路径，默认为 `/api/user/login`（仅在账号配置了 `username`/`password` 时使用）
 - `user_info_path` (可选)：用户信息 API 路径，默认为 `/api/user/self`
 - `api_user_key` (可选)：API 用户标识请求头名称，默认为 `new-api-user`
 - `bypass_method` (可选)：WAF 绕过方法
@@ -262,7 +274,7 @@
 
 - `anyrouter`：
   - `bypass_method: "waf_cookies"`（需要先获取 WAF cookies，然后执行签到）
-  - `sign_in_path: "/api/user/sign_in"`
+  - `sign_in_path: "/api/user/checkin"`（需使用 `username`/`password` 登录）
 - `agentrouter`：
   - `bypass_method: null`（直接使用用户 cookies 执行签到）
   - `sign_in_path: "/api/user/sign_in"`
@@ -349,7 +361,7 @@ uv run playwright install chromium
 
 # 创建 .env 文件并配置（注意：JSON 必须是单行格式）
 # 示例：
-# ANYROUTER_ACCOUNTS=[{"name":"账号1","cookies":{"session":"xxx"},"api_user":"12345"}]
+# ANYROUTER_ACCOUNTS=[{"name":"账号1","username":"your_username","password":"your_password"}]
 # PROVIDERS={"agentrouter":{"domain":"https://agentrouter.org"}}
 
 # 运行签到脚本

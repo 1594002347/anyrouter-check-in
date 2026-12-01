@@ -167,6 +167,40 @@ async def prepare_cookies(account_name: str, provider_config, user_cookies: dict
 	return {**waf_cookies, **user_cookies}
 
 
+def login_with_password(client, account_name: str, provider_config, account: AccountConfig) -> str | None:
+	"""使用用户名密码登录
+
+	新版 new-api 登录成功后返回短期 JWT access token，后续请求需带 `Authorization: Bearer <token>`；
+	旧版 new-api 不返回 token，而是通过登录响应设置 session cookie（由 client 自动保存）。
+
+	Returns:
+		access token；登录成功但无 token 时返回空字符串（依赖 session cookie）；登录失败返回 None
+	"""
+	print(f'[NETWORK] {account_name}: Logging in with username and password')
+
+	login_url = f'{provider_config.domain}{provider_config.login_api_path}'
+	try:
+		response = client.post(
+			login_url,
+			params={'turnstile': ''},
+			json={'username': account.username, 'password': account.password},
+			timeout=30,
+		)
+		result = response.json()
+	except Exception as e:
+		print(f'[FAILED] {account_name}: Login request failed - {str(e)[:50]}...')
+		return None
+
+	if not result.get('success'):
+		print(f'[FAILED] {account_name}: Login failed - HTTP {response.status_code} {result.get("message", "")}')
+		return None
+
+	data = result.get('data')
+	token = data.get('access_token') if isinstance(data, dict) else None
+	print(f'[SUCCESS] {account_name}: Login successful')
+	return token or ''
+
+
 def execute_check_in(client, account_name: str, provider_config, headers: dict):
 	"""执行签到请求"""
 	print(f'[NETWORK] {account_name}: Executing check-in')
@@ -264,18 +298,21 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 	provider_config = app_config.get_provider(account.provider)
 	if not provider_config:
 		print(f'[FAILED] {account_name}: Provider "{account.provider}" not found in configuration')
-		return False, None
+		return False, None, None
 
 	print(f'[INFO] {account_name}: Using provider "{account.provider}" ({provider_config.domain})')
 
-	user_cookies = parse_cookies(account.cookies)
-	if not user_cookies:
-		print(f'[FAILED] {account_name}: Invalid configuration format')
-		return False, None
+	if account.uses_password_login():
+		user_cookies = {}
+	else:
+		user_cookies = parse_cookies(account.cookies)
+		if not user_cookies:
+			print(f'[FAILED] {account_name}: Invalid configuration format')
+			return False, None, None
 
 	all_cookies = await prepare_cookies(account_name, provider_config, user_cookies)
-	if not all_cookies:
-		return False, None
+	if all_cookies is None:
+		return False, None, None
 
 	client = httpx.Client(http2=True, timeout=30.0)
 
@@ -293,8 +330,16 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 			'Sec-Fetch-Dest': 'empty',
 			'Sec-Fetch-Mode': 'cors',
 			'Sec-Fetch-Site': 'same-origin',
-			provider_config.api_user_key: account.api_user,
 		}
+		if account.api_user:
+			headers[provider_config.api_user_key] = account.api_user
+
+		if account.uses_password_login():
+			token = login_with_password(client, account_name, provider_config, account)
+			if token is None:
+				return False, None, None
+			if token:
+				headers['Authorization'] = f'Bearer {token}'
 
 		user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
 		user_info_before = get_user_info(client, headers, user_info_url)

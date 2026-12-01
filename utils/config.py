@@ -21,6 +21,7 @@ class ProviderConfig:
 	api_user_key: str = 'new-api-user'
 	bypass_method: Literal['waf_cookies'] | None = None
 	waf_cookie_names: List[str] | None = None
+	login_api_path: str = '/api/user/login'
 
 	def __post_init__(self):
 		required_waf_cookies = set()
@@ -55,6 +56,7 @@ class ProviderConfig:
 			api_user_key=data.get('api_user_key', 'new-api-user'),
 			bypass_method=data.get('bypass_method'),
 			waf_cookie_names=data.get('waf_cookie_names'),
+			login_api_path=data.get('login_api_path', '/api/user/login'),
 		)
 
 	def needs_waf_cookies(self) -> bool:
@@ -80,7 +82,9 @@ class AppConfig:
 				name='anyrouter',
 				domain='https://anyrouter.top',
 				login_path='/login',
-				sign_in_path='/api/user/sign_in',
+				# 2026-11 起 AnyRouter 升级到新版 new-api：旧的 /api/user/sign_in 已移除，
+				# 且只接受用户名密码登录后获得的 JWT（旧 session cookie 不再有效）
+				sign_in_path='/api/user/checkin',
 				user_info_path='/api/user/self',
 				api_user_key='new-api-user',
 				bypass_method='waf_cookies',
@@ -135,18 +139,32 @@ class AppConfig:
 class AccountConfig:
 	"""账号配置"""
 
-	cookies: dict | str
-	api_user: str
+	cookies: dict | str | None = None
+	api_user: str | None = None
 	provider: str = 'anyrouter'
 	name: str | None = None
+	username: str | None = None
+	password: str | None = None
 
 	@classmethod
 	def from_dict(cls, data: dict, index: int) -> 'AccountConfig':
 		"""从字典创建 AccountConfig"""
 		provider = data.get('provider', 'anyrouter')
 		name = data.get('name', f'Account {index + 1}')
+		api_user = data.get('api_user')
 
-		return cls(cookies=data['cookies'], api_user=data['api_user'], provider=provider, name=name if name else None)
+		return cls(
+			cookies=data.get('cookies'),
+			api_user=str(api_user) if api_user is not None else None,
+			provider=provider,
+			name=name if name else None,
+			username=data.get('username'),
+			password=data.get('password'),
+		)
+
+	def uses_password_login(self) -> bool:
+		"""是否使用用户名密码登录（新版 new-api 的 JWT 认证）"""
+		return bool(self.username and self.password)
 
 	def get_display_name(self, index: int) -> str:
 		"""获取显示名称"""
@@ -173,8 +191,10 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				print(f'ERROR: Account {i + 1} configuration format is incorrect')
 				return None
 
-			if 'cookies' not in account_dict or 'api_user' not in account_dict:
-				print(f'ERROR: Account {i + 1} missing required fields (cookies, api_user)')
+			has_password = bool(account_dict.get('username') and account_dict.get('password'))
+			has_cookies = 'cookies' in account_dict and 'api_user' in account_dict
+			if not has_password and not has_cookies:
+				print(f'ERROR: Account {i + 1} requires either (username, password) or (cookies, api_user)')
 				return None
 
 			if 'name' in account_dict and not account_dict['name']:
