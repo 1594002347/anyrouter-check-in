@@ -50,22 +50,9 @@ def generate_balance_hash(balances):
 	return hashlib.sha256(balance_json.encode('utf-8')).hexdigest()[:16]
 
 
-def parse_cookies(cookies_data):
-	"""解析 cookies 数据"""
-	if isinstance(cookies_data, dict):
-		return cookies_data
-
-	if isinstance(cookies_data, str):
-		cookies_dict = {}
-		for cookie in cookies_data.split(';'):
-			if '=' in cookie:
-				key, value = cookie.strip().split('=', 1)
-				cookies_dict[key] = value
-		return cookies_dict
-	return {}
-
-
-async def get_waf_cookies_with_playwright(account_name: str, login_url: str, required_cookies: list[str]):
+async def get_waf_cookies_with_playwright(
+	account_name: str, login_url: str, required_cookies: list[str]
+) -> dict | None:
 	"""使用 Playwright 获取 WAF cookies（隐私模式）"""
 	print(f'[PROCESSING] {account_name}: Starting browser to get WAF cookies...')
 
@@ -151,30 +138,29 @@ def get_user_info(client, headers, user_info_url: str):
 		return {'success': False, 'error': f'Failed to get user info: {str(e)[:50]}...'}
 
 
-async def prepare_cookies(account_name: str, provider_config, user_cookies: dict) -> dict | None:
-	"""准备请求所需的 cookies（可能包含 WAF cookies）"""
-	waf_cookies = {}
+async def prepare_cookies(account_name: str, provider_config) -> dict | None:
+	"""准备请求所需的 cookies（需要绕过 WAF 时获取 WAF cookies）"""
+	if not provider_config.needs_waf_cookies():
+		print(f'[INFO] {account_name}: Bypass WAF not required')
+		return {}
 
-	if provider_config.needs_waf_cookies():
-		login_url = f'{provider_config.domain}{provider_config.login_path}'
-		waf_cookies = await get_waf_cookies_with_playwright(account_name, login_url, provider_config.waf_cookie_names)
-		if not waf_cookies:
-			print(f'[FAILED] {account_name}: Unable to get WAF cookies')
-			return None
-	else:
-		print(f'[INFO] {account_name}: Bypass WAF not required, using user cookies directly')
+	login_url = f'{provider_config.domain}{provider_config.login_path}'
+	waf_cookies = await get_waf_cookies_with_playwright(account_name, login_url, provider_config.waf_cookie_names)
+	if not waf_cookies:
+		print(f'[FAILED] {account_name}: Unable to get WAF cookies')
+		return None
 
-	return {**waf_cookies, **user_cookies}
+	return waf_cookies
 
 
-def login_with_password(client, account_name: str, provider_config, account: AccountConfig) -> str | None:
-	"""使用用户名密码登录
+def login_with_password(client, account_name: str, provider_config, account: AccountConfig) -> dict | None:
+	"""使用用户名密码登录，返回后续请求需要附加的认证请求头
 
-	新版 new-api 登录成功后返回短期 JWT access token，后续请求需带 `Authorization: Bearer <token>`；
-	旧版 new-api 不返回 token，而是通过登录响应设置 session cookie（由 client 自动保存）。
+	- 新版 new-api：登录返回短期 JWT access token，使用 `Authorization: Bearer <token>`
+	- 旧版 new-api：登录响应设置 session cookie（由 client 自动保存），并要求请求头携带用户 ID
 
 	Returns:
-		access token；登录成功但无 token 时返回空字符串（依赖 session cookie）；登录失败返回 None
+		认证请求头字典；登录失败返回 None
 	"""
 	print(f'[NETWORK] {account_name}: Logging in with username and password')
 
@@ -195,10 +181,16 @@ def login_with_password(client, account_name: str, provider_config, account: Acc
 		print(f'[FAILED] {account_name}: Login failed - HTTP {response.status_code} {result.get("message", "")}')
 		return None
 
-	data = result.get('data')
-	token = data.get('access_token') if isinstance(data, dict) else None
 	print(f'[SUCCESS] {account_name}: Login successful')
-	return token or ''
+
+	data = result.get('data')
+	if not isinstance(data, dict):
+		return {}
+	if data.get('access_token'):
+		return {'Authorization': f'Bearer {data["access_token"]}'}
+	if data.get('id') is not None:
+		return {provider_config.api_user_key: str(data['id'])}
+	return {}
 
 
 def execute_check_in(client, account_name: str, provider_config, headers: dict):
@@ -302,22 +294,14 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 
 	print(f'[INFO] {account_name}: Using provider "{account.provider}" ({provider_config.domain})')
 
-	if account.uses_password_login():
-		user_cookies = {}
-	else:
-		user_cookies = parse_cookies(account.cookies)
-		if not user_cookies:
-			print(f'[FAILED] {account_name}: Invalid configuration format')
-			return False, None, None
-
-	all_cookies = await prepare_cookies(account_name, provider_config, user_cookies)
-	if all_cookies is None:
+	waf_cookies = await prepare_cookies(account_name, provider_config)
+	if waf_cookies is None:
 		return False, None, None
 
 	client = httpx.Client(http2=True, timeout=30.0)
 
 	try:
-		client.cookies.update(all_cookies)
+		client.cookies.update(waf_cookies)
 
 		headers = {
 			'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
@@ -331,15 +315,11 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 			'Sec-Fetch-Mode': 'cors',
 			'Sec-Fetch-Site': 'same-origin',
 		}
-		if account.api_user:
-			headers[provider_config.api_user_key] = account.api_user
 
-		if account.uses_password_login():
-			token = login_with_password(client, account_name, provider_config, account)
-			if token is None:
-				return False, None, None
-			if token:
-				headers['Authorization'] = f'Bearer {token}'
+		auth_headers = login_with_password(client, account_name, provider_config, account)
+		if auth_headers is None:
+			return False, None, None
+		headers.update(auth_headers)
 
 		user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
 		user_info_before = get_user_info(client, headers, user_info_url)

@@ -13,12 +13,13 @@
 
 **维护开源不易，如果本项目帮助到了你，请帮忙点个 Star，谢谢!**
 
-用于 Claude Code 中转站 Any Router 网站多账号每日签到，一次 $25，限时注册即送 100 美金，[点击这里注册](https://anyrouter.top/register?aff=gSsN)。业界良心，支持 Claude Sonnet 4.5、GPT-5-Codex、Claude Code 百万上下文（使用 `/model sonnet[1m]` 开启），`gemini-2.5-pro` 模型。
+用于 Claude Code 中转站 Any Router 网站多账号每日签到，每次签到可获得 $25 额度，[点击这里注册](https://anyrouter.top/sign-up?aff=7jlC)。
 
 ## 功能特性
 
 - ✅ 多平台（兼容 NewAPI 与 OneAPI）
 - ✅ 单个/多账号自动签到
+- ✅ 账号密码登录（适配新版 new-api 的 JWT 认证）
 - ✅ 多种机器人通知（可选）
 - ✅ 绕过 WAF 限制
 
@@ -28,25 +29,9 @@
 
 点击右上角的 "Fork" 按钮，将本仓库 fork 到你的账户。
 
-### 2. 获取账号信息
+### 2. 准备账号信息
 
-对于每个需要签到的账号，你需要获取：(可借助 [在线 Secrets 配置生成器](https://millylee.github.io/anyrouter-check-in/))
-
-1. **Cookies**: 用于身份验证
-2. **API User**: 用于请求头的 new-api-user 参数（自己配置其它平台时该值需要注意匹配）
-
-#### 获取 Cookies：
-
-1. 打开浏览器，访问 https://anyrouter.top/
-2. 登录你的账户
-3. 打开开发者工具 (F12)
-4. 切换到 "Application" 或 "存储" 选项卡
-5. 找到 "Cookies" 选项
-6. 复制所有 cookies
-
-#### 获取 API User：
-
-按照下方图片教程操作获得。
+AnyRouter 使用**账号密码**登录，只需准备好每个账号的登录用户名（或邮箱）和密码，脚本会自动完成绕过 WAF、登录和签到。
 
 ### 3. 设置 GitHub Environment Secret
 
@@ -60,14 +45,6 @@
 
 ### 4. 多账号配置格式
 
-> **AnyRouter 用户请注意**：2026 年 11 月起 AnyRouter 升级到新版 new-api，改用 JWT 认证，**旧的 session cookie 已失效**（会报 401 `invalid access token`），签到接口也改为 `/api/user/checkin`。请改用 `username` + `password` 配置：
->
-> ```json
-> [{ "name": "我的主账号", "username": "你的用户名或邮箱", "password": "你的密码" }]
-> ```
->
-> 脚本会先绕过 WAF，再用账号密码登录拿到 access token 后执行签到。密码只保存在 GitHub Secret 或本地 `.env` 中，请勿提交到仓库。
-
 支持单个与多个账号配置，可选 `name` 和 `provider` 字段：
 
 ```json
@@ -78,42 +55,27 @@
     "password": "your_password"
   },
   {
-    "name": "Cookie 方式账号",
-    "provider": "agentrouter",
-    "cookies": {
-      "session": "account1_session_value"
-    },
-    "api_user": "account1_api_user_id"
+    "name": "备用账号",
+    "username": "another_username",
+    "password": "another_password"
   }
 ]
 ```
 
-**字段说明**（认证方式二选一）：
+**字段说明**：
 
-- 方式一：账号密码登录（AnyRouter 必须使用此方式）
-  - `username`：登录用户名或邮箱
-  - `password`：登录密码
-- 方式二：Cookie 认证（适用于仍使用 session 的旧版 NewAPI / OneAPI 站点）
-  - `cookies`：用于身份验证的 cookies 数据
-  - `api_user`：用于请求头的 new-api-user 参数
+- `username` (必需)：登录用户名或邮箱
+- `password` (必需)：登录密码
 - `provider` (可选)：指定使用的服务商，默认为 `anyrouter`
 - `name` (可选)：自定义账号显示名称，用于通知和日志中标识账号
 
 **默认值说明**：
 
-- 如果未提供 `provider` 字段，默认使用 `anyrouter`（向后兼容）
+- 如果未提供 `provider` 字段，默认使用 `anyrouter`
 - 如果未提供 `name` 字段，会使用 `Account 1`、`Account 2` 等默认名称
 - `anyrouter` 与 `agentrouter` 配置已内置，无需填写
 
-使用账号密码方式时可跳过下面的步骤；使用 Cookie 方式时，接下来获取 cookies 与 api_user 的值。
-
-通过 F12 工具，切到 Application 面板，拿到 session 的值，最好重新登录下，该值 1 个月有效期，但有可能提前失效，失效后报 401 错误，到时请再重新获取。
-
-![获取 cookies](./assets/request-session.png)
-
-通过 F12 工具，切到 Network 面板，可以过滤下，只要 Fetch/XHR，找到带 `New-Api-User`，这个值正常是 5 位数，如果是负数或者个位数，正常是未登录。
-
-![获取 api_user](./assets/request-api-user.png)
+> 密码只应保存在 GitHub Secret 或本地 `.env`（已被 `.gitignore` 忽略）中，切勿提交到仓库。
 
 ### 5. 启用 GitHub Actions
 
@@ -134,65 +96,15 @@
 
 ## 执行时间
 
-- 脚本每 6 小时执行一次（1. action 无法准确触发，基本延时 1~1.5h；2. 目前观测到 anyrouter 的签到是每 24h 而不是零点就可签到）
+- 脚本每 6 小时执行一次（GitHub Actions 定时任务无法准确触发，通常会延迟 1~1.5 小时）
+- 签到按自然日计算，每天可领取一次；同一天内重复执行会显示"今日已签到"并视为成功
 - 你也可以随时手动触发签到
 
 ## 注意事项
 
-- 请确保每个账号的 cookies 和 API User 都是正确的
 - 可以在 Actions 页面查看详细的运行日志
 - 支持部分账号失败，只要有账号成功签到，整个任务就不会失败
-- AnyRouter 报 401 `invalid access token`：站点已升级为 JWT 认证，session cookie 不再可用，请改用 `username` + `password` 配置
-- 其它站点报 401 错误，请重新获取 cookies，理论 1 个月失效，但有 Bug，详见 [#6](https://github.com/millylee/anyrouter-check-in/issues/6)
-- 请求 200，但出现 Error 1040（08004）：Too many connections，官方数据库问题，目前已修复，但遇到几次了，详见 [#7](https://github.com/millylee/anyrouter-check-in/issues/7)
-
-## 配置示例
-
-### 基础配置（向后兼容）
-
-假设你有两个账号需要签到，不指定 provider 时默认使用 anyrouter：
-
-```json
-[
-  {
-    "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
-  },
-  {
-    "cookies": {
-      "session": "xyz789session"
-    },
-    "api_user": "user456"
-  }
-]
-```
-
-### 多服务商配置
-
-如果你需要同时使用多个服务商（如 anyrouter 和 agentrouter）：
-
-```json
-[
-  {
-    "name": "AnyRouter 主账号",
-    "provider": "anyrouter",
-    "cookies": {
-      "session": "abc123session"
-    },
-    "api_user": "user123"
-  },
-  {
-    "name": "AgentRouter 备用",
-    "provider": "agentrouter",
-    "cookies": {
-      "session": "xyz789session"
-    },
-    "api_user": "user456"
-  }
-]
-```
+- 公开仓库 60 天内没有任何活动时，GitHub 会自动停用定时任务，收到提醒邮件后点击重新启用即可
 
 ## 自定义 Provider 配置（可选）
 
@@ -218,22 +130,15 @@
 {
   "customrouter": {
     "domain": "https://custom.example.com",
-    "login_path": "/auth/login",
-    "sign_in_path": "/api/checkin",
-    "user_info_path": "/api/profile",
-    "api_user_key": "New-Api-User",
+    "login_path": "/login",
+    "login_api_path": "/api/user/login",
+    "sign_in_path": "/api/user/checkin",
+    "user_info_path": "/api/user/self",
     "bypass_method": "waf_cookies",
     "waf_cookie_names": ["acw_tc", "cdn_sec_tc", "acw_sc__v2"]
   }
 }
 ```
-
-**关于 `bypass_method`**：
-
-- 不设置或设置为 `null`：直接使用用户提供的 cookies 进行请求（适合无 WAF 保护的网站）
-- 设置为 `"waf_cookies"`：使用 Playwright 打开浏览器获取 WAF cookies 后再进行请求（适合有 WAF 保护的网站）
-
-> 注：`anyrouter` 和 `agentrouter` 已内置默认配置，无需在 `PROVIDERS` 中配置
 
 ### 在 GitHub Actions 中配置
 
@@ -245,39 +150,24 @@
 **字段说明**：
 
 - `domain` (必需)：服务商的域名
-- `login_path` (可选)：登录页面路径，默认为 `/login`（仅在 `bypass_method` 为 `"waf_cookies"` 时使用）
-- `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`（新版 new-api 为 `/api/user/checkin`）
-- `login_api_path` (可选)：账号密码登录 API 路径，默认为 `/api/user/login`（仅在账号配置了 `username`/`password` 时使用）
+- `login_path` (可选)：登录页面路径，默认为 `/login`（仅在 `bypass_method` 为 `"waf_cookies"` 时用于获取 WAF cookies）
+- `login_api_path` (可选)：账号密码登录 API 路径，默认为 `/api/user/login`
+- `sign_in_path` (可选)：签到 API 路径，默认为 `/api/user/sign_in`，新版 new-api 为 `/api/user/checkin`；设为 `null` 表示无需调用签到接口（查询用户信息时自动完成签到）
 - `user_info_path` (可选)：用户信息 API 路径，默认为 `/api/user/self`
-- `api_user_key` (可选)：API 用户标识请求头名称，默认为 `new-api-user`
+- `api_user_key` (可选)：用户 ID 请求头名称，默认为 `new-api-user`（仅旧版 new-api 需要，登录后自动填入）
 - `bypass_method` (可选)：WAF 绕过方法
   - `"waf_cookies"`：使用 Playwright 打开浏览器获取 WAF cookies 后再执行签到
-  - 不设置或 `null`：直接使用用户 cookies 执行签到（适合无 WAF 保护的网站）
+  - 不设置或 `null`：不获取 WAF cookies，直接请求（适合无 WAF 保护的网站）
 - `waf_cookie_names` (可选)：绕过 WAF 所需 cookie 的名称列表，`bypass_method` 为 `waf_cookies` 时必须设置
-
-**配置示例**（完整）：
-
-```json
-{
-  "customrouter": {
-    "domain": "https://custom.example.com",
-    "login_path": "/auth/login",
-    "sign_in_path": "/api/checkin",
-    "user_info_path": "/api/profile",
-    "api_user_key": "x-user-id",
-    "bypass_method": "waf_cookies"
-  }
-}
-```
 
 **内置配置说明**：
 
 - `anyrouter`：
-  - `bypass_method: "waf_cookies"`（需要先获取 WAF cookies，然后执行签到）
-  - `sign_in_path: "/api/user/checkin"`（需使用 `username`/`password` 登录）
+  - `bypass_method: "waf_cookies"`，`waf_cookie_names: ["acw_tc", "cdn_sec_tc", "acw_sc__v2"]`
+  - `sign_in_path: "/api/user/checkin"`
 - `agentrouter`：
-  - `bypass_method: null`（直接使用用户 cookies 执行签到）
-  - `sign_in_path: "/api/user/sign_in"`
+  - `bypass_method: "waf_cookies"`，`waf_cookie_names: ["acw_tc"]`
+  - `sign_in_path: null`（查询用户信息时自动完成签到）
 
 **重要提示**：
 
@@ -342,11 +232,12 @@
 
 如果签到失败，请检查：
 
-1. 账号配置格式是否正确
-2. cookies 是否过期
-3. API User 是否正确
-4. 网站是否更改了签到接口
-5. 查看 Actions 运行日志获取详细错误信息
+1. 账号配置格式是否正确（必须是 JSON 数组）
+2. 账号密码是否正确（可在浏览器中手动登录验证）
+3. 报 401 `invalid access token`：说明账号配置不是 `username` + `password` 格式，请按上方格式重新配置
+4. 站点是否开启了人机验证（Turnstile），开启后账号密码登录会失败
+5. 网站是否更改了登录或签到接口
+6. 查看 Actions 运行日志获取详细错误信息
 
 ## 本地开发环境设置
 

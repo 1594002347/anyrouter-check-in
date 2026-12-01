@@ -42,7 +42,7 @@ uv run playwright install chromium
 
 ```bash
 # 示例配置（注意：JSON 必须是单行格式）
-ANYROUTER_ACCOUNTS=[{"name":"测试账号","cookies":{"session":"xxx"},"api_user":"12345"}]
+ANYROUTER_ACCOUNTS=[{"name":"测试账号","username":"your_username","password":"your_password"}]
 ```
 
 ### 安装 pre-commit 钩子
@@ -167,18 +167,13 @@ uv run pytest tests/ --cov=. --cov-report=html
 import pytest
 from unittest.mock import patch
 
-def test_parse_cookies():
-    from checkin import parse_cookies
+def test_account_config_from_dict():
+    from utils.config import AccountConfig
 
-    # 测试字典格式
-    cookies = {"session": "abc123"}
-    result = parse_cookies(cookies)
-    assert result == {"session": "abc123"}
-
-    # 测试字符串格式
-    cookies_str = "session=abc123; user=test"
-    result = parse_cookies(cookies_str)
-    assert result == {"session": "abc123", "user": "test"}
+    # 未提供 name 时使用默认名称
+    account = AccountConfig.from_dict({"username": "alice", "password": "secret"}, 0)
+    assert account.provider == "anyrouter"
+    assert account.get_display_name(0) == "Account 1"
 
 @pytest.mark.asyncio
 async def test_check_in_account():

@@ -82,8 +82,8 @@ class AppConfig:
 				name='anyrouter',
 				domain='https://anyrouter.top',
 				login_path='/login',
-				# 2026-11 起 AnyRouter 升级到新版 new-api：旧的 /api/user/sign_in 已移除，
-				# 且只接受用户名密码登录后获得的 JWT（旧 session cookie 不再有效）
+				# 2026-11 起 AnyRouter 升级到新版 new-api：签到接口改为 /api/user/checkin，
+				# 认证改为用户名密码登录后获得的 JWT
 				sign_in_path='/api/user/checkin',
 				user_info_path='/api/user/self',
 				api_user_key='new-api-user',
@@ -139,32 +139,23 @@ class AppConfig:
 class AccountConfig:
 	"""账号配置"""
 
-	cookies: dict | str | None = None
-	api_user: str | None = None
+	username: str
+	password: str
 	provider: str = 'anyrouter'
 	name: str | None = None
-	username: str | None = None
-	password: str | None = None
 
 	@classmethod
 	def from_dict(cls, data: dict, index: int) -> 'AccountConfig':
 		"""从字典创建 AccountConfig"""
 		provider = data.get('provider', 'anyrouter')
 		name = data.get('name', f'Account {index + 1}')
-		api_user = data.get('api_user')
 
 		return cls(
-			cookies=data.get('cookies'),
-			api_user=str(api_user) if api_user is not None else None,
+			username=str(data['username']),
+			password=str(data['password']),
 			provider=provider,
 			name=name if name else None,
-			username=data.get('username'),
-			password=data.get('password'),
 		)
-
-	def uses_password_login(self) -> bool:
-		"""是否使用用户名密码登录（新版 new-api 的 JWT 认证）"""
-		return bool(self.username and self.password)
 
 	def get_display_name(self, index: int) -> str:
 		"""获取显示名称"""
@@ -191,10 +182,14 @@ def load_accounts_config() -> list[AccountConfig] | None:
 				print(f'ERROR: Account {i + 1} configuration format is incorrect')
 				return None
 
-			has_password = bool(account_dict.get('username') and account_dict.get('password'))
-			has_cookies = 'cookies' in account_dict and 'api_user' in account_dict
-			if not has_password and not has_cookies:
-				print(f'ERROR: Account {i + 1} requires either (username, password) or (cookies, api_user)')
+			if not account_dict.get('username') or not account_dict.get('password'):
+				if 'cookies' in account_dict:
+					print(
+						f'ERROR: Account {i + 1} uses cookies authentication, which is no longer supported. '
+						'Please use username and password instead'
+					)
+				else:
+					print(f'ERROR: Account {i + 1} missing required fields (username, password)')
 				return None
 
 			if 'name' in account_dict and not account_dict['name']:
