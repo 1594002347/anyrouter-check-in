@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 from datetime import datetime
 
 import httpx
@@ -197,7 +198,14 @@ def login_with_password(client, account_name: str, provider_config, account: Acc
 	return {}
 
 
-def logout_after_password_login(client, account_name: str, provider_config, headers: dict) -> None:
+def logout_after_password_login(
+	client,
+	account_name: str,
+	provider_config,
+	headers: dict,
+	attempts: int = 2,
+	retry_delay: float = 1.0,
+) -> bool:
 	"""撤销本次密码登录创建的服务端登录会话
 
 	新版 new-api 每次密码登录都会新建一个登录会话（Refresh Cookie 最长 30 天），
@@ -205,20 +213,46 @@ def logout_after_password_login(client, account_name: str, provider_config, head
 	签到脚本若只登录不退出，每 6 小时运行一次约 12 天就会攒满上限，
 	之后脚本和手动登录都会被拒绝。因此密码登录后必须主动退出。
 
-	退出失败只记录日志、不影响签到结果：会话最终会过期，且下一次运行仍可签到。
-	访问令牌（PAT）不是登录会话，不能也不需要调用本接口。
+	失败时重试一次；仍失败则返回 False，由调用方发告警并让任务以非零状态结束，
+	避免退出接口系统性故障时会话静默累积。访问令牌（PAT）不是登录会话，
+	不能也不需要调用本接口。
 	"""
 	logout_url = f'{provider_config.domain}{provider_config.logout_api_path}'
-	try:
-		# 同一个 client 持有登录时下发的 Refresh Cookie；headers 含 Origin，
-		# 满足 Secure 模式下 logout 接口的 Origin 校验
-		response = client.post(logout_url, headers=headers, timeout=30)
-		if response.status_code == 200:
-			print(f'[AUTH] {account_name}: Logged out, login session revoked')
-		else:
-			print(f'[WARN] {account_name}: Logout failed - HTTP {response.status_code}')
-	except Exception as e:
-		print(f'[WARN] {account_name}: Logout request failed - {str(e)[:50]}...')
+	for attempt in range(1, attempts + 1):
+		try:
+			# 同一个 client 持有登录时下发的 Refresh Cookie；headers 含 Origin，
+			# 满足 Secure 模式下 logout 接口的 Origin 校验
+			response = client.post(logout_url, headers=headers, timeout=30)
+			if response.status_code == 200:
+				try:
+					result = response.json()
+				except Exception:
+					result = None
+				if isinstance(result, dict) and result.get('success') is False:
+					message = result.get('message') or result.get('code') or 'success=false'
+					print(
+						f'[WARN] {account_name}: Logout failed on attempt {attempt}/{attempts} '
+						f'- HTTP 200 {str(message)[:80]}'
+					)
+				else:
+					print(f'[AUTH] {account_name}: Logged out, login session revoked')
+					return True
+			else:
+				print(
+					f'[WARN] {account_name}: Logout failed on attempt {attempt}/{attempts} '
+					f'- HTTP {response.status_code}'
+				)
+		except Exception as e:
+			print(
+				f'[WARN] {account_name}: Logout request failed on attempt {attempt}/{attempts} '
+				f'- {str(e)[:80]}'
+			)
+
+		if attempt < attempts and retry_delay > 0:
+			time.sleep(retry_delay)
+
+	print(f'[ERROR] {account_name}: Logout failed after {attempts} attempts; login session may remain active')
+	return False
 
 
 def execute_check_in(client, account_name: str, provider_config, headers: dict):
@@ -311,24 +345,34 @@ def format_check_in_notification(detail: dict) -> str:
 
 
 async def check_in_account(account: AccountConfig, account_index: int, app_config: AppConfig):
-	"""为单个账号执行签到操作"""
+	"""为单个账号执行签到操作
+
+	Returns:
+		(success, user_info_before, user_info_after, logout_success)
+		logout_success 为 None 表示本次没有需要撤销的密码登录会话；
+		False 表示已重试仍退出失败，调用方必须告警。
+	"""
 	account_name = account.get_display_name(account_index)
 	print(f'\n[PROCESSING] Starting to process {account_name}')
 
 	provider_config = app_config.get_provider(account.provider)
 	if not provider_config:
 		print(f'[FAILED] {account_name}: Provider "{account.provider}" not found in configuration')
-		return False, None, None
+		return False, None, None, None
 
 	print(f'[INFO] {account_name}: Using provider "{account.provider}" ({provider_config.domain})')
 
 	waf_cookies = await prepare_cookies(account_name, provider_config)
 	if waf_cookies is None:
-		return False, None, None
+		return False, None, None, None
 
 	client = httpx.Client(http2=True, timeout=30.0)
 	headers: dict = {}
 	auth_headers: dict | None = None
+	success = False
+	user_info_before: dict | None = None
+	user_info_after: dict | None = None
+	logout_success: bool | None = None
 
 	try:
 		client.cookies.update(waf_cookies)
@@ -347,37 +391,37 @@ async def check_in_account(account: AccountConfig, account_index: int, app_confi
 		}
 
 		auth_headers = login_with_password(client, account_name, provider_config, account)
-		if auth_headers is None:
-			return False, None, None
-		headers.update(auth_headers)
+		if auth_headers is not None:
+			headers.update(auth_headers)
 
-		user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
-		user_info_before = get_user_info(client, headers, user_info_url)
-		if user_info_before and user_info_before.get('success'):
-			print(user_info_before['display'])
-		elif user_info_before:
-			print(user_info_before.get('error', 'Unknown error'))
+			user_info_url = f'{provider_config.domain}{provider_config.user_info_path}'
+			user_info_before = get_user_info(client, headers, user_info_url)
+			if user_info_before and user_info_before.get('success'):
+				print(user_info_before['display'])
+			elif user_info_before:
+				print(user_info_before.get('error', 'Unknown error'))
 
-		if provider_config.needs_manual_check_in():
-			success = execute_check_in(client, account_name, provider_config, headers)
-			# 签到后再次获取用户信息，用于计算签到收益
-			user_info_after = get_user_info(client, headers, user_info_url)
-			return success, user_info_before, user_info_after
-		else:
-			print(f'[INFO] {account_name}: Check-in completed automatically (triggered by user info request)')
-			# 自动签到的情况，再次获取用户信息
-			user_info_after = get_user_info(client, headers, user_info_url)
-			return True, user_info_before, user_info_after
+			if provider_config.needs_manual_check_in():
+				success = execute_check_in(client, account_name, provider_config, headers)
+				# 签到后再次获取用户信息，用于计算签到收益
+				user_info_after = get_user_info(client, headers, user_info_url)
+			else:
+				print(f'[INFO] {account_name}: Check-in completed automatically (triggered by user info request)')
+				# 自动签到的情况，再次获取用户信息
+				user_info_after = get_user_info(client, headers, user_info_url)
+				success = True
 
 	except Exception as e:
 		print(f'[FAILED] {account_name}: Error occurred during check-in process - {str(e)[:50]}...')
-		return False, None, None
+		success = False
 	finally:
 		# 仅当本次是密码登录且拿到 JWT（新版 new-api 创建了服务端登录会话）时退出；
 		# 访问令牌不创建会话，旧版 session cookie 登录也不走此接口
 		if not account.has_access_token() and auth_headers and 'Authorization' in auth_headers:
-			logout_after_password_login(client, account_name, provider_config, headers)
+			logout_success = logout_after_password_login(client, account_name, provider_config, headers)
 		client.close()
+
+	return success, user_info_before, user_info_after, logout_success
 
 
 async def main():
@@ -398,6 +442,7 @@ async def main():
 	last_balance_hash = load_balance_hash()
 
 	success_count = 0
+	logout_failure_count = 0
 	total_count = len(accounts)
 	notification_content = []
 	current_balances = {}
@@ -408,17 +453,22 @@ async def main():
 	for i, account in enumerate(accounts):
 		account_key = f'account_{i + 1}'
 		try:
-			success, user_info_before, user_info_after = await check_in_account(account, i, app_config)
+			success, user_info_before, user_info_after, logout_success = await check_in_account(account, i, app_config)
 			if success:
 				success_count += 1
+			if logout_success is False:
+				logout_failure_count += 1
 
 			should_notify_this_account = False
 
-			if not success:
+			if not success or logout_success is False:
 				should_notify_this_account = True
 				need_notify = True
 				account_name = account.get_display_name(i)
-				print(f'[NOTIFY] {account_name} failed, will send notification')
+				if logout_success is False:
+					print(f'[NOTIFY] {account_name} logout failed, will send notification')
+				else:
+					print(f'[NOTIFY] {account_name} failed, will send notification')
 
 			# 存储签到前后的余额信息
 			if user_info_after and user_info_after.get('success'):
@@ -466,6 +516,11 @@ async def main():
 					account_result += f'\n{user_info_after["display"]}'
 				elif user_info_after:
 					account_result += f'\n{user_info_after.get("error", "Unknown error")}'
+				if logout_success is False:
+					account_result += (
+						'\n[LOGOUT FAILED] 已重试仍未能退出登录，本次登录会话可能仍在服务端活跃，'
+						'请检查登录会话，避免累积到上限。'
+					)
 				notification_content.append(account_result)
 
 		except Exception as e:
@@ -515,9 +570,10 @@ async def main():
 			'[STATS] Check-in result statistics:',
 			f'[SUCCESS] Success: {success_count}/{total_count}',
 			f'[FAIL] Failed: {total_count - success_count}/{total_count}',
+			f'[LOGOUT FAILED] Logout failures: {logout_failure_count}/{total_count}',
 		]
 
-		if success_count == total_count:
+		if success_count == total_count and logout_failure_count == 0:
 			summary.append('[SUCCESS] All accounts check-in successful!')
 		elif success_count > 0:
 			summary.append('[WARN] Some accounts check-in successful')
@@ -530,12 +586,12 @@ async def main():
 
 		print(notify_content)
 		notify.push_message('AnyRouter Check-in Alert', notify_content, msg_type='text')
-		print('[NOTIFY] Notification sent due to failures or balance changes')
+		print('[NOTIFY] Notification sent due to failures, logout failures or balance changes')
 	else:
 		print('[INFO] All accounts successful and no balance changes detected, notification skipped')
 
-	# 设置退出码
-	sys.exit(0 if success_count > 0 else 1)
+	# 设置退出码：退出登录失败必须让定时任务显式失败，避免会话静默累积
+	sys.exit(0 if success_count > 0 and logout_failure_count == 0 else 1)
 
 
 def run_main():
